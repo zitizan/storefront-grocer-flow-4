@@ -63,6 +63,7 @@ import {
   mergeSyncedCatalogProducts,
   removeSubcategoryFromCategory,
   renameSubcategoryInCategory,
+  sanitizeLegacyCloudSeedProducts,
   type SyncedProductEntry,
   updateProductPricingAndAvailability,
   validateAndUpdateCatalogCategory,
@@ -864,6 +865,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [isCustomStore, setIsCustomStore] = useState<boolean>(() =>
     loadStored<boolean>('gf_is_custom_store_v1', FRESH_BOOT_CONFIG.enabled),
   );
+  const isCustomStoreRef = useRef<boolean>(isCustomStore);
+  isCustomStoreRef.current = isCustomStore;
 
   const [onboardingSteps, setOnboardingSteps] = useState<OnboardingStep[]>(() =>
     loadStored(
@@ -886,15 +889,31 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     const isCustom = loadStored<boolean>('gf_is_custom_store_v1', FRESH_BOOT_CONFIG.enabled);
     const storedV2 = loadStored<Product[] | null>('gf_products_v2', null);
     if (storedV2 !== null) {
-      const normalized = storedV2.map((p) => ({
+      let hydrated = storedV2.map((p) => ({
         ...p,
         available: p.available !== undefined ? p.available : p.stock > 0,
         imageUrl: p.imageUrl || defaultImageForCategory(p.category),
       }));
       if (!isCustom && !FRESH_BOOT_CONFIG.enabled) {
         try {
+          if (!localStorage.getItem('gf_offer_seed_sync_v2')) {
+            const localTs = loadStored<Record<string, number>>('gf_catalog_sync_ts_v1', {});
+            const seedById = new Map(INITIAL_FULL_CATALOG_PRODUCTS.map((s) => [s.id, s]));
+            hydrated = hydrated.map((p) => {
+              if (!p.id.startsWith('prd-seed-') || localTs[p.id]) return p;
+              const seed = seedById.get(p.id);
+              if (!seed) return p;
+              return {
+                ...p,
+                basePrice: seed.basePrice,
+                oldPrice: seed.oldPrice,
+                badge: seed.badge,
+              };
+            });
+            localStorage.setItem('gf_offer_seed_sync_v2', '1');
+          }
           if (!localStorage.getItem('gf_pop_backfill_v1')) {
-            const existingNames = new Set(normalized.map((p) => p.name.trim().toLowerCase()));
+            const existingNames = new Set(hydrated.map((p) => p.name.trim().toLowerCase()));
             const missingPopular = INITIAL_FULL_CATALOG_PRODUCTS.filter(
               (seed) =>
                 seed.id.startsWith('prd-seed-pop_') &&
@@ -902,14 +921,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             );
             localStorage.setItem('gf_pop_backfill_v1', '1');
             if (missingPopular.length > 0) {
-              return [...missingPopular, ...normalized];
+              return [...missingPopular, ...hydrated];
             }
           }
         } catch {
           // ignore storage errors
         }
       }
-      return normalized;
+      return hydrated;
     }
     const legacyV1 = loadStored<Product[] | null>('gf_products_v1', null);
     if (legacyV1 && legacyV1.length > 3) {
@@ -1349,6 +1368,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           storeOwnerUidRef.current = ownerUid;
         }
         if (typeof cloudCustom === 'boolean') {
+          isCustomStoreRef.current = cloudCustom;
           setIsCustomStore(cloudCustom);
         }
         setBranding((prev) => ({
@@ -1359,11 +1379,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       },
       onDepartments: (items) => setDepartments(items),
       onCategories: (items) => setCategories(items),
-      onProducts: (items) =>
+      onProducts: (items, legacyUneditedIds) =>
         setProducts((prev) => {
+          const normalizedCloud =
+            activeStoreKey === DEMO_STORE_KEY &&
+            !isCustomStoreRef.current &&
+            !FRESH_BOOT_CONFIG.enabled
+              ? sanitizeLegacyCloudSeedProducts(
+                  items,
+                  INITIAL_FULL_CATALOG_PRODUCTS,
+                  legacyUneditedIds,
+                )
+              : items;
           const merged = mergeCloudCatalogWithLocalEdits(
             prev,
-            items,
+            normalizedCloud,
             localCatalogTimestampsRef.current,
             deletedProductIdsRef.current,
             isFirebaseVerifiedSession(),
@@ -2300,9 +2330,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             hasSnapshotChanged(prev, pulled.categories) ? pulled.categories : prev,
           );
           setProducts((prev) => {
+            const isCloudCustom =
+              typeof pulled.storeInfo.isCustomStore === 'boolean'
+                ? pulled.storeInfo.isCustomStore
+                : isCustomStoreRef.current;
+            const normalizedCloud =
+              state.activeStoreKey === DEMO_STORE_KEY &&
+              !isCloudCustom &&
+              !FRESH_BOOT_CONFIG.enabled
+                ? sanitizeLegacyCloudSeedProducts(
+                    pulled.products,
+                    INITIAL_FULL_CATALOG_PRODUCTS,
+                    pulled.legacyUneditedProductIds,
+                  )
+                : pulled.products;
             const merged = mergeCloudCatalogWithLocalEdits(
               prev,
-              pulled.products,
+              normalizedCloud,
               localCatalogTimestampsRef.current,
               deletedProductIdsRef.current,
               isFirebaseVerifiedSession(),

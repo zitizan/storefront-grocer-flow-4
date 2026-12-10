@@ -14,6 +14,7 @@ import {
   parseCatalogPriceNumber,
   removeSubcategoryFromCategory,
   renameSubcategoryInCategory,
+  sanitizeLegacyCloudSeedProducts,
   updateCatalogCategory,
   updateProductPricingAndAvailability,
   validateAndUpdateCatalogCategory,
@@ -266,4 +267,73 @@ test('mergeCloudCatalogWithLocalEdits prevents stale Firestore snapshot from rev
   assert.equal(merged.length, 1);
   assert.equal(merged[0].basePrice, 'QAR 35.00');
 });
+
+test('sanitizeLegacyCloudSeedProducts strips stale legacy seed offers while preserving newer cloud edits', () => {
+  const seed: Product[] = [
+    {
+      id: 'prd-seed-1-1',
+      name: 'Baladna Full Cream Fresh Milk',
+      sku: 'GF-MIL-101',
+      category: 'Milk',
+      variants: ['2L Bottle'],
+      basePrice: 'QAR 13.50',
+      oldPrice: 'QAR 15.00',
+      badge: '-10%',
+      stock: 48,
+      available: true,
+      description: 'Fresh milk',
+    },
+    {
+      id: 'prd-seed-1-4',
+      name: 'Skimmed Zero-Fat Fresh Milk',
+      sku: 'GF-MIL-104',
+      category: 'Milk',
+      variants: ['1L Bottle'],
+      basePrice: 'QAR 7.50',
+      stock: 30,
+      available: true,
+      description: 'Skim milk',
+    },
+    {
+      id: 'prd-seed-1-5',
+      name: 'Oatly Barista Edition Oat Milk',
+      sku: 'GF-MIL-105',
+      category: 'Milk',
+      variants: ['1L Pack'],
+      basePrice: 'QAR 19.00',
+      stock: 25,
+      available: true,
+      description: 'Oat milk',
+    },
+  ];
+
+  const staleCloud: Product[] = [
+    seed[0],
+    {
+      ...seed[1],
+      oldPrice: 'QAR 9.00',
+      badge: '-17%',
+    },
+    {
+      ...seed[2],
+      oldPrice: 'QAR 25.00',
+      badge: '-24%',
+    },
+  ];
+
+  // prd-seed-1-4 is an unedited legacy seed doc; prd-seed-1-5 was intentionally edited later
+  const sanitized = sanitizeLegacyCloudSeedProducts(
+    staleCloud,
+    seed,
+    new Set(['prd-seed-1-1', 'prd-seed-1-4']),
+  );
+
+  assert.equal(sanitized[0].oldPrice, 'QAR 15.00');
+  assert.equal(sanitized[0].badge, '-10%');
+  assert.equal(sanitized[1].oldPrice, undefined);
+  assert.equal(sanitized[1].badge, undefined);
+  assert.equal(sanitized[2].oldPrice, 'QAR 25.00');
+  assert.equal(sanitized[2].badge, '-24%');
+});
+
 

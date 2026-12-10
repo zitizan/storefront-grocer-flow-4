@@ -458,3 +458,26 @@ export function mergeCloudCatalogWithLocalEdits(
 
   return result;
 }
+
+export function sanitizeLegacyCloudSeedProducts(
+  cloudProducts: Product[],
+  seedProducts: Product[],
+  legacyUneditedIds?: ReadonlySet<string>,
+): Product[] {
+  if (!legacyUneditedIds || legacyUneditedIds.size === 0 || seedProducts.length === 0) {
+    return cloudProducts;
+  }
+  const seedById = new Map(seedProducts.map((s) => [s.id, s]));
+  return cloudProducts.map((cloud) => {
+    if (!legacyUneditedIds.has(cloud.id)) return cloud;
+    const seed = seedById.get(cloud.id);
+    if (!seed) return cloud;
+    return {
+      ...cloud,
+      basePrice: seed.basePrice,
+      oldPrice: seed.oldPrice,
+      badge: seed.badge,
+    };
+  });
+}
+

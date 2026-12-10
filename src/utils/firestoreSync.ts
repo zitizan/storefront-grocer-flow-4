@@ -147,7 +147,7 @@ export interface StorePublicSubscriptions {
   }) => void;
   onDepartments: (items: CatalogDepartment[]) => void;
   onCategories: (items: CatalogCategory[]) => void;
-  onProducts: (items: Product[]) => void;
+  onProducts: (items: Product[], legacyUneditedProductIds?: ReadonlySet<string>) => void;
   onBanners: (items: SlideBanner[]) => void;
   onCoupons: (items: Coupon[]) => void;
   onShippingMethods: (items: ShippingMethod[]) => void;
@@ -211,6 +211,26 @@ function mapCategoryDoc(d: Record<string, unknown>, id: string): CatalogCategory
     subcategories: Array.isArray(d.subcategories) ? d.subcategories.map(String) : [],
     active: d.active !== false,
   };
+}
+
+const LEGACY_DEMO_CATALOG_CUTOFF_MS = Date.parse('2026-12-05T16:25:00.000Z');
+
+function extractFirestoreTimestampMs(val: unknown): number | null {
+  if (!val || typeof val !== 'object') return null;
+  const maybeTs = val as { toMillis?: () => number; seconds?: number };
+  if (typeof maybeTs.toMillis === 'function') {
+    return maybeTs.toMillis();
+  }
+  if (typeof maybeTs.seconds === 'number') {
+    return maybeTs.seconds * 1000;
+  }
+  return null;
+}
+
+function isLegacySeedProductSnapshot(d: Record<string, unknown>, id: string): boolean {
+  if (!id.startsWith('prd-seed-')) return false;
+  const updatedAtMs = extractFirestoreTimestampMs(d.updatedAt);
+  return updatedAtMs !== null && updatedAtMs <= LEGACY_DEMO_CATALOG_CUTOFF_MS;
 }
 
 function mapProductDoc(d: Record<string, unknown>, id: string): Product {
@@ -295,6 +315,7 @@ export interface PulledPublicStorefrontSnapshot {
   departments: CatalogDepartment[];
   categories: CatalogCategory[];
   products: Product[];
+  legacyUneditedProductIds: ReadonlySet<string>;
   banners: SlideBanner[];
   coupons: Coupon[];
   shippingMethods: ShippingMethod[];
@@ -328,20 +349,43 @@ export async function pullPublicStorefrontFromFirestore(
     return snap.docs.map((docSnap) => mapper(docSnap.data() as Record<string, unknown>, docSnap.id));
   };
 
-  const [departments, categories, products, banners, coupons, shippingMethods] = await Promise.all([
-    fetchSub('departments', mapDepartmentDoc),
-    fetchSub('categories', mapCategoryDoc),
-    fetchSub('products', mapProductDoc),
-    fetchSub('banners', mapBannerDoc),
-    fetchSub('coupons', mapCouponDoc),
-    fetchSub('shippingMethods', mapShippingMethodDoc),
-  ]);
+  const fetchProductsWithLegacyIds = async (): Promise<{
+    products: Product[];
+    legacyIds: Set<string>;
+  }> => {
+    const q = query(
+      collection(db, 'stores', storeId, 'products'),
+      where('isPublic', '==', true),
+      limit(500),
+    );
+    const snap = await getDocs(q);
+    const legacyIds = new Set<string>();
+    const items = snap.docs.map((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      if (isLegacySeedProductSnapshot(data, docSnap.id)) {
+        legacyIds.add(docSnap.id);
+      }
+      return mapProductDoc(data, docSnap.id);
+    });
+    return { products: items, legacyIds };
+  };
+
+  const [departments, categories, productBundle, banners, coupons, shippingMethods] =
+    await Promise.all([
+      fetchSub('departments', mapDepartmentDoc),
+      fetchSub('categories', mapCategoryDoc),
+      fetchProductsWithLegacyIds(),
+      fetchSub('banners', mapBannerDoc),
+      fetchSub('coupons', mapCouponDoc),
+      fetchSub('shippingMethods', mapShippingMethodDoc),
+    ]);
 
   return {
     storeInfo,
     departments,
     categories,
-    products,
+    products: productBundle.products,
+    legacyUneditedProductIds: productBundle.legacyIds,
     banners,
     coupons,
     shippingMethods,
@@ -438,7 +482,34 @@ export function subscribeToPublicStorefront(
 
   attachPublicSub<CatalogDepartment>('departments', mapDepartmentDoc, callbacks.onDepartments);
   attachPublicSub<CatalogCategory>('categories', mapCategoryDoc, callbacks.onCategories);
-  attachPublicSub<Product>('products', mapProductDoc, callbacks.onProducts);
+
+  const productsPath = `stores/${storeId}/products`;
+  const productsQuery = query(
+    collection(db, 'stores', storeId, 'products'),
+    where('isPublic', '==', true),
+    limit(500),
+  );
+  unsubs.push(
+    onSnapshot(
+      productsQuery,
+      (snapshot) => {
+        if (snapshot.empty && !hasStoreDocInCloud) return;
+        const legacyIds = new Set<string>();
+        const mapped = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as Record<string, unknown>;
+          if (isLegacySeedProductSnapshot(data, docSnap.id)) {
+            legacyIds.add(docSnap.id);
+          }
+          return mapProductDoc(data, docSnap.id);
+        });
+        callbacks.onProducts(mapped, legacyIds);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, productsPath);
+      },
+    ),
+  );
+
   attachPublicSub<SlideBanner>('banners', mapBannerDoc, callbacks.onBanners);
   attachPublicSub<Coupon>('coupons', mapCouponDoc, callbacks.onCoupons);
   attachPublicSub<ShippingMethod>(
