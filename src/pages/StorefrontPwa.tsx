@@ -1598,12 +1598,15 @@ export function StorefrontPwa() {
                         </button>
                       </div>
 
-                      <div className="w-full text-center space-y-0.5">
-                        <span className="text-[12px] sm:text-[13px] leading-snug tracking-tight font-medium text-light-on-surface dark:text-dark-on-surface block break-words whitespace-normal line-clamp-2">
+                      <div className="w-full min-w-0 text-center space-y-0.5 px-0.5">
+                        <span
+                          title={item.name}
+                          className="text-[12px] sm:text-[13px] leading-tight tracking-tight font-medium text-light-on-surface dark:text-dark-on-surface block w-full truncate"
+                        >
                           {item.name}
                         </span>
                         <div className="flex items-baseline justify-center">
-                          <span className="font-mono font-bold text-[11px] sm:text-[12px] text-light-primary dark:text-dark-primary">
+                          <span className="font-mono font-bold text-[11px] sm:text-[12px] text-light-primary dark:text-dark-primary whitespace-nowrap">
                             QAR {item.price.toFixed(2)}
                           </span>
                         </div>
